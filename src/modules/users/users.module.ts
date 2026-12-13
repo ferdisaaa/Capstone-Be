@@ -2,14 +2,24 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { UsersService } from './users.service';
 import { UsersController } from './users.controller';
-import { User } from './entities/user.entity'; // Pastikan path import entity sesuai
+import { User } from './entities/user.entity';
+import { UserReadingProgress } from '../reading/entities/user-reading-progress.entity';
+import { WritingSubmission } from '../writing/entities/writing-submission.entity';
+import { QuizAttempt } from '../quiz/entities/quiz-attempt.entity';
+import { JilidPage } from '../reading/entities/jilid-page.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User]), // <-- Wajib ada agar UserRepository tersedia
+    TypeOrmModule.forFeature([
+      User,
+      UserReadingProgress,
+      WritingSubmission,
+      QuizAttempt,
+      JilidPage,
+    ]),
   ],
   controllers: [UsersController],
   providers: [UsersService],
-  exports: [UsersService], // Export jika ingin digunakan di AuthModule
+  exports: [UsersService],
 })
-export class UsersModule {}
+export class UsersModule { }

@@ -5,6 +5,9 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
+import { ReadingModule } from './modules/reading/reading.module';
+import { WritingModule } from './modules/writing/writing.module';
+import { QuizModule } from './modules/quiz/quiz.module';
 
 @Module({
   imports: [
@@ -32,6 +35,9 @@ import { UsersModule } from './modules/users/users.module';
     // Import Modul Fitur
     AuthModule,
     UsersModule,
+    ReadingModule,
+    WritingModule,
+    QuizModule,
   ],
   controllers: [AppController],
   providers: [AppService],

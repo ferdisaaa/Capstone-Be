@@ -1,34 +1,51 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Patch,
+  Body,
+  UseGuards,
+  Request,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { UsersService } from './users.service';
-import { CreateUserDto } from './dto/create-user.dto';
-import { UpdateUserDto } from './dto/update-user.dto';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 @Controller('users')
+@UseGuards(JwtAuthGuard)
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
-  @Post()
-  create(@Body() createUserDto: CreateUserDto) {
-    return this.usersService.create(createUserDto);
+  private extractUserId(req: any): string {
+    const id = req.user?.id ?? req.user?.userId ?? req.user?.sub;
+    if (!id) {
+      throw new UnauthorizedException('User ID tidak ditemukan pada token');
+    }
+    return id;
   }
 
-  @Get()
-  findAll() {
-    return this.usersService.findAll();
+  @Get('me')
+  getMyProfile(@Request() req: any) {
+    return this.usersService.getMyProfile(this.extractUserId(req));
   }
 
-  @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.usersService.findOne(id); // Hapus tanda '+' agar ID string/UUID tidak NaN
+  @Get('me/badges')
+  getMyBadges(@Request() req: any) {
+    return this.usersService.getMyBadges(this.extractUserId(req));
   }
 
-  @Patch(':id')
-  update(@Param('id') id: string, @Body() updateUserDto: UpdateUserDto) {
-    return this.usersService.update(id, updateUserDto); // Hapus tanda '+'
+  @Patch('me')
+  updateProfile(
+    @Request() req: any,
+    @Body() body: { fullName?: string; email?: string },
+  ) {
+    return this.usersService.updateProfile(this.extractUserId(req), body);
   }
 
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.usersService.remove(id); // Hapus tanda '+'
+  @Patch('me/password')
+  changePassword(
+    @Request() req: any,
+    @Body() body: { oldPassword: string; newPassword: string },
+  ) {
+    return this.usersService.changePassword(this.extractUserId(req), body);
   }
 }
