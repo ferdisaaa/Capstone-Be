@@ -8,6 +8,7 @@ import { UsersModule } from './modules/users/users.module';
 import { ReadingModule } from './modules/reading/reading.module';
 import { WritingModule } from './modules/writing/writing.module';
 import { QuizModule } from './modules/quiz/quiz.module';
+import { RolesModule } from './modules/roles/roles.module';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { QuizModule } from './modules/quiz/quiz.module';
     ReadingModule,
     WritingModule,
     QuizModule,
+    RolesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

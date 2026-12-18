@@ -26,7 +26,7 @@ export class UsersService {
     @InjectRepository(JilidPage)
     private readonly jilidPageRepo: Repository<JilidPage>,
     private readonly dataSource: DataSource,
-  ) {}
+  ) { }
 
   // 1. Data ringkasan untuk halaman Profil
   async getMyProfile(userId: string) {
@@ -79,25 +79,25 @@ export class UsersService {
     if (!user) throw new NotFoundException('User tidak ditemukan');
 
     const [totalPages, iqro1Pages, writingStat, quizStat, streakDays] =
-    await Promise.all([
-      this.readingRepo.count({ where: { userId, isCompleted: true } }),
-      this.countIqro1Pages(userId),
-      this.writingRepo
-        .createQueryBuilder('ws')
-        .select('COALESCE(SUM(ws.stars_earned), 0)', 'stars')
-        .where('ws.user_id = :userId', { userId })
-        .getRawOne(),
-      this.quizRepo
-        .createQueryBuilder('qa')
-        .select('COALESCE(SUM(qa.stars_earned), 0)', 'stars')
-        .addSelect(
-          'COUNT(DISTINCT CASE WHEN qa.is_passed = true THEN qa.level END)',
-          'passedLevels',
-        )
-        .where('qa.user_id = :userId', { userId })
-        .getRawOne(),
-      this.calculateLearningStreak(userId),
-    ]);
+      await Promise.all([
+        this.readingRepo.count({ where: { userId, isCompleted: true } }),
+        this.countIqro1Pages(userId),
+        this.writingRepo
+          .createQueryBuilder('ws')
+          .select('COALESCE(SUM(ws.stars_earned), 0)', 'stars')
+          .where('ws.user_id = :userId', { userId })
+          .getRawOne(),
+        this.quizRepo
+          .createQueryBuilder('qa')
+          .select('COALESCE(SUM(qa.stars_earned), 0)', 'stars')
+          .addSelect(
+            'COUNT(DISTINCT CASE WHEN qa.is_passed = true THEN qa.level END)',
+            'passedLevels',
+          )
+          .where('qa.user_id = :userId', { userId })
+          .getRawOne(),
+        this.calculateLearningStreak(userId),
+      ]);
 
     const writingStars = Number(writingStat?.stars ?? 0);
     const totalStars = Math.max(
@@ -251,6 +251,10 @@ export class UsersService {
   ) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('User tidak ditemukan');
+
+    if (!user.passwordHash) {
+      throw new BadRequestException('Akunku tidak menggunakan kata sandi');
+    }
 
     const isMatch = await bcrypt.compare(dto.oldPassword, user.passwordHash);
     if (!isMatch) {
