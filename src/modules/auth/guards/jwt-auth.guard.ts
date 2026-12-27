@@ -17,20 +17,30 @@ export class JwtAuthGuard implements CanActivate {
             .getRequest<Request & { user?: any }>();
         const authHeader = request.headers.authorization;
 
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        if (!authHeader) {
             throw new UnauthorizedException('Token autentikasi tidak ditemukan');
         }
 
-        const token = authHeader.split(' ')[1];
+        const [type, token] = authHeader.split(' ');
+        if (type?.toLowerCase() !== 'bearer' || !token) {
+            throw new UnauthorizedException('Format token tidak valid');
+        }
+
         try {
             const payload = await this.jwtService.verifyAsync(token);
+
             request.user = {
-                userId: payload.sub || payload.id || payload.userId,
+                ...payload,
+                id: payload.sub,
+                userId: payload.sub,
+                sub: payload.sub,
                 email: payload.email,
+                role: payload.role,
             };
+
             return true;
         } catch {
-            throw new UnauthorizedException('Token tidak valid atau sudah kedaluwarsa');
+            throw new UnauthorizedException('Token tidak valid atau kedaluwarsa');
         }
     }
 }

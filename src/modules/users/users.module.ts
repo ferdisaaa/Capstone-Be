@@ -7,6 +7,7 @@ import { UserReadingProgress } from '../reading/entities/user-reading-progress.e
 import { WritingSubmission } from '../writing/entities/writing-submission.entity';
 import { QuizAttempt } from '../quiz/entities/quiz-attempt.entity';
 import { JilidPage } from '../reading/entities/jilid-page.entity';
+import { Role } from '../roles/entities/role.entity';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { JilidPage } from '../reading/entities/jilid-page.entity';
       WritingSubmission,
       QuizAttempt,
       JilidPage,
+      Role, // 
     ]),
   ],
   controllers: [UsersController],

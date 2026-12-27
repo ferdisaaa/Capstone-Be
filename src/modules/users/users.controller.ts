@@ -1,19 +1,29 @@
 import {
   Controller,
   Get,
+  Post,
   Patch,
+  Delete,
   Body,
-  UseGuards,
+  Param,
+  Query,
   Request,
+  UseGuards,
+  ParseUUIDPipe,
   UnauthorizedException,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { QueryUsersDto } from './dto/query-users.dto';
 
 @Controller('users')
 @UseGuards(JwtAuthGuard)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(private readonly usersService: UsersService) { }
 
   private extractUserId(req: any): string {
     const id = req.user?.id ?? req.user?.userId ?? req.user?.sub;
@@ -22,6 +32,8 @@ export class UsersController {
     }
     return id;
   }
+
+  // ==================== ENDPOINT MOBILE (USER) ====================
 
   @Get('me')
   getMyProfile(@Request() req: any) {
@@ -47,5 +59,46 @@ export class UsersController {
     @Body() body: { oldPassword: string; newPassword: string },
   ) {
     return this.usersService.changePassword(this.extractUserId(req), body);
+  }
+
+  // ==================== ENDPOINT ADMIN (WEB DASHBOARD) ====================
+
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @Get()
+  findAllAdmin(@Query() query: QueryUsersDto) {
+    return this.usersService.findAllAdmin(query);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @Post()
+  createByAdmin(@Body() dto: CreateUserDto) {
+    return this.usersService.createByAdmin(dto);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @Get(':id')
+  findOneAdmin(@Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.findOneAdmin(id);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @Patch(':id')
+  updateByAdmin(
+    @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateUserDto,
+  ) {
+    return this.usersService.updateByAdmin(id, dto, this.extractUserId(req));
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('admin')
+  @Delete(':id')
+  removeByAdmin(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.removeByAdmin(id, this.extractUserId(req));
   }
 }

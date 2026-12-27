@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -11,6 +12,7 @@ import { OAuth2Client } from 'google-auth-library';
 import * as bcrypt from 'bcrypt';
 
 import { User } from '../users/entities/user.entity';
+import { Role } from '../roles/entities/role.entity';
 import { EmailVerification } from './entities/email-verification.entity';
 import { RegisterDto } from './dto/register.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
@@ -27,10 +29,41 @@ export class AuthService {
   constructor(
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    @InjectRepository(Role)
+    private readonly roleRepository: Repository<Role>,
     @InjectRepository(EmailVerification)
     private readonly otpRepository: Repository<EmailVerification>,
     private readonly jwtService: JwtService,
   ) {}
+
+  private getRoleName(user: User): string {
+    return user.role?.name ?? 'user';
+  }
+
+  private async getDefaultUserRole(): Promise<Role | null> {
+    return this.roleRepository.findOne({ where: { name: 'user' } });
+  }
+
+  private buildAuthResponse(message: string, user: User) {
+    const roleName = this.getRoleName(user);
+    const token = this.jwtService.sign({
+      sub: user.id,
+      email: user.email,
+      role: roleName,
+    });
+
+    return {
+      message,
+      accessToken: token,
+      user: {
+        id: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        role: roleName,
+        isActive: user.isActive,
+      },
+    };
+  }
 
   // 1. REGISTER
   async register(dto: RegisterDto) {
@@ -44,12 +77,16 @@ export class AuthService {
 
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(dto.password, salt);
+    const defaultRole = await this.getDefaultUserRole();
 
     const newUser = this.userRepository.create({
       fullName: dto.fullName,
       email: dto.email,
       passwordHash,
       isEmailVerified: false,
+      isActive: true,
+      role: defaultRole ?? null,
+      roleId: defaultRole?.id ?? null,
     });
 
     await this.userRepository.save(newUser);
@@ -96,32 +133,28 @@ export class AuthService {
 
     const user = await this.userRepository.findOne({
       where: { email: dto.email },
+      relations: { role: true },
     });
 
     if (!user) {
       throw new NotFoundException('Pengguna tidak ditemukan');
     }
 
+    if (!user.isActive) {
+      throw new ForbiddenException('Akun Anda sedang dinonaktifkan.');
+    }
+
     user.isEmailVerified = true;
     await this.userRepository.save(user);
 
-    const token = this.jwtService.sign({ sub: user.id, email: user.email });
-
-    return {
-      message: 'Verifikasi akun berhasil!',
-      accessToken: token,
-      user: {
-        id: user.id,
-        fullName: user.fullName,
-        email: user.email,
-      },
-    };
+    return this.buildAuthResponse('Verifikasi akun berhasil!', user);
   }
 
   // 3. LOGIN EMAIL & PASSWORD
   async login(dto: LoginDto) {
     const user = await this.userRepository.findOne({
       where: { email: dto.email },
+      relations: { role: true },
     });
 
     if (!user) {
@@ -145,17 +178,11 @@ export class AuthService {
       );
     }
 
-    const token = this.jwtService.sign({ sub: user.id, email: user.email });
+    if (!user.isActive) {
+      throw new ForbiddenException('Akun Anda sedang dinonaktifkan.');
+    }
 
-    return {
-      message: 'Login berhasil',
-      accessToken: token,
-      user: {
-        id: user.id,
-        fullName: user.fullName,
-        email: user.email,
-      },
-    };
+    return this.buildAuthResponse('Login berhasil', user);
   }
 
   // 4. LOGIN GOOGLE (TERTAUT OTOMATIS KE AKUN EMAIL YANG SAMA)
@@ -178,37 +205,47 @@ export class AuthService {
     const email = payload.email.toLowerCase().trim();
     const googleId = payload.sub;
 
-    let user = await this.userRepository.findOne({ where: { email } });
+    let user = await this.userRepository.findOne({
+      where: { email },
+      relations: { role: true },
+    });
 
     if (user) {
       if (user.googleId && user.googleId !== googleId) {
         throw new UnauthorizedException('Akun Google tidak cocok dengan email ini');
       }
+      if (!user.isActive) {
+        throw new ForbiddenException('Akun Anda sedang dinonaktifkan.');
+      }
+
       user.googleId = googleId;
       user.isEmailVerified = true;
+
+      if (!user.roleId) {
+        const defaultRole = await this.getDefaultUserRole();
+        if (defaultRole) {
+          user.role = defaultRole;
+          user.roleId = defaultRole.id;
+        }
+      }
+
       await this.userRepository.save(user);
     } else {
+      const defaultRole = await this.getDefaultUserRole();
       user = this.userRepository.create({
         fullName: payload.name || email.split('@')[0],
         email,
         passwordHash: null,
         googleId,
         isEmailVerified: true,
+        isActive: true,
+        role: defaultRole ?? null,
+        roleId: defaultRole?.id ?? null,
       });
       await this.userRepository.save(user);
     }
 
-    const token = this.jwtService.sign({ sub: user.id, email: user.email });
-
-    return {
-      message: 'Login Google berhasil',
-      accessToken: token,
-      user: {
-        id: user.id,
-        fullName: user.fullName,
-        email: user.email,
-      },
-    };
+    return this.buildAuthResponse('Login Google berhasil', user);
   }
 
   // 5. GANTI KATA SANDI

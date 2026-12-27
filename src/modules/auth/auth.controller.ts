@@ -1,4 +1,12 @@
-import { Body, Controller, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
@@ -26,9 +34,45 @@ export class AuthController {
     return this.authService.login(dto);
   }
 
+  @Post('admin/login')
+  async adminLogin(@Body() dto: LoginDto) {
+    const result = await this.authService.login(dto);
+    const user: any = (result as any)?.user;
+
+    if (user?.isActive === false) {
+      throw new ForbiddenException('Akun Anda sedang dinonaktifkan.');
+    }
+
+    const roleName =
+      typeof user?.role === 'string' ? user.role : user?.role?.name;
+
+    if (roleName !== 'admin') {
+      throw new ForbiddenException(
+        'Akses ditolak: hanya akun admin yang dapat masuk ke dashboard.',
+      );
+    }
+
+    return result;
+  }
+
   @Post('google')
   async googleLogin(@Body() dto: GoogleLoginDto) {
     return this.authService.googleLogin(dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me')
+  getMe(@Req() req: any) {
+    const userId = req.user?.userId ?? req.user?.id ?? req.user?.sub;
+    const roleName =
+      typeof req.user?.role === 'string' ? req.user.role : req.user?.role?.name;
+
+    return {
+      id: userId,
+      email: req.user?.email,
+      fullName: req.user?.fullName,
+      role: roleName,
+    };
   }
 
   @UseGuards(JwtAuthGuard)

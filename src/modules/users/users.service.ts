@@ -2,21 +2,28 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { User } from './entities/user.entity';
+import { Role } from '../roles/entities/role.entity';
 import { UserReadingProgress } from '../reading/entities/user-reading-progress.entity';
 import { WritingSubmission } from '../writing/entities/writing-submission.entity';
 import { QuizAttempt } from '../quiz/entities/quiz-attempt.entity';
 import { JilidPage } from '../reading/entities/jilid-page.entity';
+import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { QueryUsersDto } from './dto/query-users.dto';
 
 @Injectable()
 export class UsersService {
   constructor(
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @InjectRepository(Role)
+    private readonly roleRepo: Repository<Role>,
     @InjectRepository(UserReadingProgress)
     private readonly readingRepo: Repository<UserReadingProgress>,
     @InjectRepository(WritingSubmission)
@@ -26,7 +33,9 @@ export class UsersService {
     @InjectRepository(JilidPage)
     private readonly jilidPageRepo: Repository<JilidPage>,
     private readonly dataSource: DataSource,
-  ) { }
+  ) {}
+
+  // ==================== ENDPOINT MOBILE (USER) ====================
 
   // 1. Data ringkasan untuk halaman Profil
   async getMyProfile(userId: string) {
@@ -209,7 +218,8 @@ export class UsersService {
 
     const dateSet = new Set(rows.map((r) => r.active_date));
     const cursor = new Date();
-    const formatDate = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+    const formatDate = (d: Date) =>
+      d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
 
     // Mulai dari hari ini, atau kemarin jika hari ini belum belajar
     if (!dateSet.has(formatDate(cursor))) {
@@ -264,5 +274,191 @@ export class UsersService {
     user.passwordHash = await bcrypt.hash(dto.newPassword, 10);
     await this.userRepo.save(user);
     return { message: 'Kata sandi berhasil diperbarui' };
+  }
+
+  // ==================== ENDPOINT ADMIN (WEB DASHBOARD) ====================
+
+  private sanitizeUser(user: User) {
+    return {
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      isEmailVerified: user.isEmailVerified,
+      isActive: user.isActive,
+      roleId: user.roleId,
+      role: user.role ? { id: user.role.id, name: user.role.name } : null,
+      currentJilid: user.currentJilid,
+      totalStars: user.totalStars,
+      skillLevel: user.skillLevel,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+    };
+  }
+
+  async findAllAdmin(query: QueryUsersDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 10;
+    const skip = (page - 1) * limit;
+
+    const qb = this.userRepo
+      .createQueryBuilder('user')
+      .leftJoinAndSelect('user.role', 'role')
+      .orderBy('user.createdAt', 'DESC')
+      .skip(skip)
+      .take(limit);
+
+    if (query.search?.trim()) {
+      const keyword = `%${query.search.trim()}%`;
+      qb.andWhere(
+        '(user.fullName ILIKE :keyword OR user.email ILIKE :keyword)',
+        { keyword },
+      );
+    }
+
+    if (query.roleId !== undefined) {
+      qb.andWhere('user.roleId = :roleId', { roleId: query.roleId });
+    }
+
+    const [users, total] = await qb.getManyAndCount();
+
+    return {
+      data: users.map((u) => this.sanitizeUser(u)),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  async findOneAdmin(id: string) {
+    const user = await this.userRepo.findOne({
+      where: { id },
+      relations: { role: true },
+    });
+    if (!user) throw new NotFoundException('User tidak ditemukan');
+    return this.sanitizeUser(user);
+  }
+
+  async createByAdmin(dto: CreateUserDto) {
+    const fullName = dto.fullName.trim();
+    if (!fullName) {
+      throw new BadRequestException('Nama lengkap tidak boleh kosong');
+    }
+
+    const email = dto.email.trim().toLowerCase();
+    const exists = await this.userRepo.findOne({ where: { email } });
+    if (exists) {
+      throw new ConflictException('Email sudah terdaftar');
+    }
+
+    const role = await this.roleRepo.findOne({
+      where: { id: dto.roleId },
+    });
+    if (!role) {
+      throw new NotFoundException('Role tidak ditemukan');
+    }
+
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+
+    const newUser = this.userRepo.create({
+      fullName,
+      email,
+      passwordHash,
+      isEmailVerified: true, // Langsung terverifikasi karena dibuat admin
+      isActive: dto.isActive ?? true,
+      skillLevel: dto.skillLevel ?? 'Pemula',
+      role,
+      roleId: role.id,
+    });
+
+    const saved = await this.userRepo.save(newUser);
+    return {
+      message: 'User berhasil dibuat',
+      data: this.sanitizeUser(saved),
+    };
+  }
+
+  async updateByAdmin(id: string, dto: UpdateUserDto, currentUserId: string) {
+    const user = await this.userRepo.findOne({
+      where: { id },
+      relations: { role: true },
+    });
+    if (!user) throw new NotFoundException('User tidak ditemukan');
+
+    if (id === currentUserId) {
+      if (dto.isActive === false) {
+        throw new BadRequestException('Tidak dapat menonaktifkan akun sendiri');
+      }
+      if (dto.roleId !== undefined && dto.roleId !== user.roleId) {
+        throw new BadRequestException('Tidak dapat mengubah role akun sendiri');
+      }
+    }
+
+    if (dto.fullName !== undefined) {
+      const trimmed = dto.fullName.trim();
+      if (!trimmed) {
+        throw new BadRequestException('Nama lengkap tidak boleh kosong');
+      }
+      user.fullName = trimmed;
+    }
+
+    if (dto.email !== undefined) {
+      const email = dto.email.trim().toLowerCase();
+      const exists = await this.userRepo.findOne({ where: { email } });
+      if (exists && exists.id !== id) {
+        throw new ConflictException('Email sudah digunakan akun lain');
+      }
+      user.email = email;
+    }
+
+    if (dto.password) {
+      user.passwordHash = await bcrypt.hash(dto.password, 10);
+    }
+
+    if (dto.roleId !== undefined) {
+      const role = await this.roleRepo.findOne({
+        where: { id: dto.roleId },
+      });
+      if (!role) throw new NotFoundException('Role tidak ditemukan');
+      user.role = role;
+      user.roleId = role.id;
+    }
+
+    if (dto.isActive !== undefined) {
+      user.isActive = dto.isActive;
+    }
+
+    if (dto.skillLevel !== undefined) {
+      user.skillLevel = dto.skillLevel;
+    }
+
+    const saved = await this.userRepo.save(user);
+    return {
+      message: 'User berhasil diperbarui',
+      data: this.sanitizeUser(saved),
+    };
+  }
+
+  async removeByAdmin(id: string, currentUserId: string) {
+    if (id === currentUserId) {
+      throw new BadRequestException('Tidak dapat menonaktifkan akun sendiri');
+    }
+
+    const user = await this.userRepo.findOne({
+      where: { id },
+      relations: { role: true },
+    });
+    if (!user) throw new NotFoundException('User tidak ditemukan');
+
+    // Nonaktifkan (soft deactivate) agar tidak terbentur foreign key riwayat belajar
+    user.isActive = false;
+    const saved = await this.userRepo.save(user);
+
+    return {
+      message: 'Akun user berhasil dinonaktifkan',
+      data: this.sanitizeUser(saved),
+    };
   }
 }

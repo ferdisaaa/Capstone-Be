@@ -5,10 +5,13 @@ import {
     CreateDateColumn,
     UpdateDateColumn,
     OneToMany,
+    ManyToOne,
+    JoinColumn,
 } from 'typeorm';
 import { UserReadingProgress } from '../../reading/entities/user-reading-progress.entity';
 import { WritingSubmission } from '../../writing/entities/writing-submission.entity';
 import { QuizAttempt } from '../../quiz/entities/quiz-attempt.entity';
+import { Role } from '../../roles/entities/role.entity';
 
 @Entity('users')
 export class User {
@@ -29,6 +32,16 @@ export class User {
 
     @Column({ name: 'is_email_verified', default: false })
     isEmailVerified: boolean;
+
+    @Column({ name: 'role_id', type: 'int', nullable: true })
+    roleId: number | null; // Sementara nullable agar baris user lama di DB tidak gagal sinkronisasi
+
+    @ManyToOne(() => Role, (role) => role.users, { eager: true, nullable: true })
+    @JoinColumn({ name: 'role_id' })
+    role: Role | null;
+
+    @Column({ name: 'is_active', type: 'boolean', default: true })
+    isActive: boolean;
 
     @Column({ name: 'current_jilid', type: 'int', default: 1 })
     currentJilid: number;

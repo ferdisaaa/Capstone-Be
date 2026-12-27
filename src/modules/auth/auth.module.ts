@@ -8,10 +8,11 @@ import { EmailVerification } from './entities/email-verification.entity';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { Role } from '../roles/entities/role.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, EmailVerification]),
+    TypeOrmModule.forFeature([User, EmailVerification, Role]),
     JwtModule.registerAsync({
       global: true,
       imports: [ConfigModule],
