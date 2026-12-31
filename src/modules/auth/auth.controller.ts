@@ -5,6 +5,7 @@ import {
   Get,
   Post,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
@@ -17,7 +18,15 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService) { }
+
+  private extractUserId(req: any): string {
+    const userId = req.user?.userId ?? req.user?.id ?? req.user?.sub;
+    if (!userId) {
+      throw new UnauthorizedException('User ID tidak ditemukan pada token');
+    }
+    return userId;
+  }
 
   @Post('register')
   async register(@Body() dto: RegisterDto) {
@@ -63,14 +72,15 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Get('me')
   getMe(@Req() req: any) {
-    const userId = req.user?.userId ?? req.user?.id ?? req.user?.sub;
+    const userId = this.extractUserId(req);
     const roleName =
       typeof req.user?.role === 'string' ? req.user.role : req.user?.role?.name;
 
     return {
       id: userId,
-      email: req.user?.email,
       fullName: req.user?.fullName,
+      email: req.user?.email,
+      avatarUrl: req.user?.avatarUrl ?? null,
       role: roleName,
     };
   }
@@ -78,7 +88,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Post('change-password')
   async changePassword(@Req() req: any, @Body() dto: ChangePasswordDto) {
-    const userId = req.user?.userId ?? req.user?.id ?? req.user?.sub;
+    const userId = this.extractUserId(req);
     return this.authService.changePassword(userId, dto);
   }
 }

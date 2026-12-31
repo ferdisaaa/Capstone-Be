@@ -39,7 +39,7 @@ export class QuizService implements OnModuleInit {
                     { id: 'A', arabicText: 'سَـ', latinText: 'sa' },
                     { id: 'B', arabicText: 'نِـ', latinText: 'ni' },
                     { id: 'C', arabicText: 'بَـ', latinText: 'ba' },
-                    { id: 'D', arabicText: 'بَـ', latinText: 'ba' },
+                    { id: 'D', arabicText: 'تَـ', latinText: 'ta' },
                 ],
                 correctOptionId: 'C',
             },
@@ -159,7 +159,9 @@ export class QuizService implements OnModuleInit {
         }
 
         // Hapus kunci jawaban sebelum dikirim ke Flutter
-        return questions.map(({ correctOptionId, ...safeQuestion }) => safeQuestion);
+        return questions.map(
+            ({ correctOptionId: _correctOptionId, ...safeQuestion }) => safeQuestion,
+        );
     }
 
     async submitQuiz(level: number, userId: string, dto: SubmitQuizDto) {
@@ -250,12 +252,17 @@ export class QuizService implements OnModuleInit {
       u.id AS "userId",
       u.full_name AS "fullName",
       COALESCE(SUM(qa.score), 0)::int AS "totalScore",
-      COALESCE(MAX(CASE WHEN qa.is_passed = true THEN qa.level ELSE 0 END), 1)::int AS "currentLevel"
+      COALESCE(MAX(CASE WHEN qa.is_passed = true THEN qa.level END), 1)::int AS "currentLevel"
     FROM users u
+    LEFT JOIN roles r
+      ON r.id = u.role_id
     LEFT JOIN quiz_attempts qa
       ON qa.user_id = u.id
       ${dateFilter}
+    WHERE COALESCE(LOWER(r.name), '') <> 'admin'
     GROUP BY u.id, u.full_name, u.created_at
+    -- Opsional: hapus tanda -- di bawah jika user 0 poin juga ingin disembunyikan
+    -- HAVING COALESCE(SUM(qa.score), 0) > 0
     ORDER BY "totalScore" DESC, u.created_at ASC
     `,
         );

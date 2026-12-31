@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -8,10 +9,13 @@ import {
   Param,
   Query,
   Request,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
   ParseUUIDPipe,
   UnauthorizedException,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -23,7 +27,7 @@ import { QueryUsersDto } from './dto/query-users.dto';
 @Controller('users')
 @UseGuards(JwtAuthGuard)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) { }
+  constructor(private readonly usersService: UsersService) {}
 
   private extractUserId(req: any): string {
     const id = req.user?.id ?? req.user?.userId ?? req.user?.sub;
@@ -48,15 +52,50 @@ export class UsersController {
   @Patch('me')
   updateProfile(
     @Request() req: any,
-    @Body() body: { fullName?: string; email?: string },
+    @Body()
+    body: { fullName?: string; email?: string; avatarUrl?: string | null },
   ) {
     return this.usersService.updateProfile(this.extractUserId(req), body);
+  }
+
+  @Post('me/avatar')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 5 * 1024 * 1024 },
+      fileFilter: (_req, file, cb) => {
+        const mime = (file?.mimetype ?? '').toLowerCase();
+        const name = (file?.originalname ?? '').toLowerCase();
+        const allowedMime = [
+          'image/jpeg',
+          'image/jpg',
+          'image/png',
+          'image/webp',
+        ];
+        const hasAllowedExt = /\.(jpe?g|png|webp)$/.test(name);
+        const isAllowed =
+          allowedMime.includes(mime) ||
+          ((mime === '' || mime === 'application/octet-stream') &&
+            hasAllowedExt) ||
+          mime === 'application/octet-stream';
+
+        if (!isAllowed) {
+          return cb(
+            new BadRequestException('Format file harus JPG, PNG, atau WEBP'),
+            false,
+          );
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  uploadAvatar(@Request() req: any, @UploadedFile() file: any) {
+    return this.usersService.uploadAvatar(this.extractUserId(req), file);
   }
 
   @Patch('me/password')
   changePassword(
     @Request() req: any,
-    @Body() body: { oldPassword: string; newPassword: string },
+    @Body() body: { oldPassword?: string; newPassword: string },
   ) {
     return this.usersService.changePassword(this.extractUserId(req), body);
   }

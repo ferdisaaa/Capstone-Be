@@ -6,6 +6,9 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { basename, join } from 'path';
+import { randomUUID } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { User } from './entities/user.entity';
 import { Role } from '../roles/entities/role.entity';
@@ -35,9 +38,55 @@ export class UsersService {
     private readonly dataSource: DataSource,
   ) {}
 
+  private detectImageExtension(buffer: Buffer): string | null {
+    if (
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff
+    ) {
+      return '.jpg';
+    }
+    if (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    ) {
+      return '.png';
+    }
+    if (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return '.webp';
+    }
+    return null;
+  }
+
+  private deleteLocalAvatarIfExists(avatarUrl: string | null | undefined) {
+    if (!avatarUrl || !avatarUrl.startsWith('/uploads/avatars/')) return;
+    const filename = basename(avatarUrl);
+    if (!filename || filename === '.' || filename === '..') return;
+    const filePath = join(process.cwd(), 'uploads', 'avatars', filename);
+    if (existsSync(filePath)) {
+      try {
+        unlinkSync(filePath);
+      } catch (err) {
+        console.error('Gagal menghapus file avatar lama:', err);
+      }
+    }
+  }
+
   // ==================== ENDPOINT MOBILE (USER) ====================
 
-  // 1. Data ringkasan untuk halaman Profil
+  // 1. Data ringkasan untuk halaman Profil & Informasi Akun
   async getMyProfile(userId: string) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('User tidak ditemukan');
@@ -71,6 +120,11 @@ export class UsersService {
       id: user.id,
       fullName: user.fullName,
       email: user.email,
+      avatarUrl: user.avatarUrl ?? null,
+      isEmailVerified: user.isEmailVerified,
+      hasGoogle: Boolean(user.googleId),
+      hasPassword: Boolean(user.passwordHash),
+      createdAt: user.createdAt,
       currentJilid: user.currentJilid,
       skillLevel: user.skillLevel,
       stats: {
@@ -79,6 +133,8 @@ export class UsersService {
         quizLevel: Number(quizStat?.maxLevel ?? 0),
       },
       previewBadges: badges.items.slice(0, 3),
+      unlockedBadgeCount: badges.unlockedCount,
+      totalBadgeCount: badges.totalCount,
     };
   }
 
@@ -235,45 +291,159 @@ export class UsersService {
     return streak;
   }
 
-  // 3. Edit Profil (fullName / email)
+  // 3. Edit Profil (fullName / email / avatarUrl preset SVG atau URL)
   async updateProfile(
     userId: string,
-    dto: { fullName?: string; email?: string },
+    dto: { fullName?: string; email?: string; avatarUrl?: string | null },
   ) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('User tidak ditemukan');
 
-    if (dto.fullName) user.fullName = dto.fullName.trim();
-    if (dto.email) user.email = dto.email.trim().toLowerCase();
+    const previousAvatar = user.avatarUrl;
+    let avatarChanged = false;
+
+    if (dto.fullName !== undefined) {
+      const trimmed = dto.fullName.trim();
+      if (!trimmed) {
+        throw new BadRequestException('Nama lengkap tidak boleh kosong');
+      }
+      user.fullName = trimmed;
+    }
+
+    if (dto.email !== undefined) {
+      const email = dto.email.trim().toLowerCase();
+      if (!email) {
+        throw new BadRequestException('Email tidak boleh kosong');
+      }
+      const exists = await this.userRepo.findOne({ where: { email } });
+      if (exists && exists.id !== userId) {
+        throw new ConflictException('Email sudah digunakan akun lain');
+      }
+      user.email = email;
+    }
+
+    if (dto.avatarUrl !== undefined) {
+      if (dto.avatarUrl === null || dto.avatarUrl.trim() === '') {
+        user.avatarUrl = null;
+        avatarChanged = true;
+      } else {
+        const trimmed = dto.avatarUrl.trim();
+        const isPresetAsset =
+          trimmed.startsWith('assets/avatars/') && !trimmed.includes('..');
+        const isLocalUpload =
+          trimmed.startsWith('/uploads/avatars/') && !trimmed.includes('..');
+        const isRemoteUrl =
+          trimmed.startsWith('https://') || trimmed.startsWith('http://');
+
+        if (!isPresetAsset && !isLocalUpload && !isRemoteUrl) {
+          throw new BadRequestException('Format avatar tidak valid');
+        }
+
+        user.avatarUrl = trimmed;
+        avatarChanged = trimmed !== previousAvatar;
+      }
+    }
 
     await this.userRepo.save(user);
+
+    if (avatarChanged && previousAvatar !== user.avatarUrl) {
+      this.deleteLocalAvatarIfExists(previousAvatar);
+    }
+
     return {
       id: user.id,
       fullName: user.fullName,
       email: user.email,
+      avatarUrl: user.avatarUrl ?? null,
+      isEmailVerified: user.isEmailVerified,
+      hasGoogle: Boolean(user.googleId),
+      hasPassword: Boolean(user.passwordHash),
+      createdAt: user.createdAt,
+      currentJilid: user.currentJilid,
+      skillLevel: user.skillLevel,
     };
   }
 
-  // 4. Ganti Kata Sandi
+  // 3b. Upload Foto Profil ke /uploads/avatars
+  async uploadAvatar(userId: string, file: any) {
+    if (!file || !file.buffer) {
+      throw new BadRequestException('File foto wajib diunggah');
+    }
+
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User tidak ditemukan');
+
+    const ext = this.detectImageExtension(file.buffer as Buffer);
+    if (!ext) {
+      throw new BadRequestException(
+        'File gambar tidak valid. Gunakan format JPG, PNG, atau WEBP',
+      );
+    }
+
+    const avatarsDir = join(process.cwd(), 'uploads', 'avatars');
+    mkdirSync(avatarsDir, { recursive: true });
+
+    const filename = `${userId}-${randomUUID()}${ext}`;
+    writeFileSync(join(avatarsDir, filename), file.buffer as Buffer);
+
+    const previousAvatar = user.avatarUrl;
+    user.avatarUrl = `/uploads/avatars/${filename}`;
+    await this.userRepo.save(user);
+
+    this.deleteLocalAvatarIfExists(previousAvatar);
+
+    return {
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      avatarUrl: user.avatarUrl,
+    };
+  }
+
+  // 4. Ganti / Buat Kata Sandi
   async changePassword(
     userId: string,
-    dto: { oldPassword: string; newPassword: string },
+    dto: { oldPassword?: string; newPassword: string },
   ) {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('User tidak ditemukan');
 
-    if (!user.passwordHash) {
-      throw new BadRequestException('Akunku tidak menggunakan kata sandi');
+    if (!dto.newPassword || dto.newPassword.length < 8) {
+      throw new BadRequestException('Kata sandi baru minimal 8 karakter');
     }
 
-    const isMatch = await bcrypt.compare(dto.oldPassword, user.passwordHash);
-    if (!isMatch) {
-      throw new BadRequestException('Kata sandi lama tidak sesuai');
+    const hadPassword = Boolean(user.passwordHash);
+
+    if (hadPassword) {
+      if (!dto.oldPassword) {
+        throw new BadRequestException('Kata sandi lama wajib diisi');
+      }
+      const isMatch = await bcrypt.compare(
+        dto.oldPassword,
+        user.passwordHash as string,
+      );
+      if (!isMatch) {
+        throw new BadRequestException('Kata sandi lama tidak sesuai');
+      }
+      const isSameAsOld = await bcrypt.compare(
+        dto.newPassword,
+        user.passwordHash as string,
+      );
+      if (isSameAsOld) {
+        throw new BadRequestException(
+          'Kata sandi baru tidak boleh sama dengan kata sandi lama',
+        );
+      }
     }
 
     user.passwordHash = await bcrypt.hash(dto.newPassword, 10);
     await this.userRepo.save(user);
-    return { message: 'Kata sandi berhasil diperbarui' };
+    return {
+      message: hadPassword
+        ? 'Kata sandi berhasil diperbarui'
+        : 'Kata sandi berhasil dibuat',
+      hasPassword: true,
+    };
   }
 
   // ==================== ENDPOINT ADMIN (WEB DASHBOARD) ====================
@@ -283,6 +453,7 @@ export class UsersService {
       id: user.id,
       fullName: user.fullName,
       email: user.email,
+      avatarUrl: user.avatarUrl ?? null,
       isEmailVerified: user.isEmailVerified,
       isActive: user.isActive,
       roleId: user.roleId,

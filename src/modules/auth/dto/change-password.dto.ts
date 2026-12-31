@@ -1,11 +1,11 @@
-import { IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { IsOptional, IsString, MinLength } from 'class-validator';
 
 export class ChangePasswordDto {
-  @IsString()
-  @IsNotEmpty()
-  oldPassword: string;
+  @IsOptional()
+  @IsString({ message: 'Kata sandi lama harus berupa teks' })
+  oldPassword?: string;
 
-  @IsString()
+  @IsString({ message: 'Kata sandi baru harus berupa teks' })
   @MinLength(8, { message: 'Kata sandi baru minimal 8 karakter' })
   newPassword: string;
 }

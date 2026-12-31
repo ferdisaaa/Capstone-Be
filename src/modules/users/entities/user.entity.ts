@@ -30,6 +30,9 @@ export class User {
     @Column({ name: 'google_id', type: 'varchar', nullable: true, unique: true })
     googleId: string | null;
 
+    @Column({ name: 'avatar_url', type: 'varchar', nullable: true })
+    avatarUrl: string | null;
+
     @Column({ name: 'is_email_verified', default: false })
     isEmailVerified: boolean;
 

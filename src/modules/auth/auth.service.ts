@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -22,9 +24,8 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 
 @Injectable()
 export class AuthService {
-  private readonly googleClient = new OAuth2Client(
-    process.env.GOOGLE_CLIENT_ID,
-  );
+  private readonly logger = new Logger(AuthService.name);
+  private readonly googleClient = new OAuth2Client();
 
   constructor(
     @InjectRepository(User)
@@ -35,6 +36,10 @@ export class AuthService {
     private readonly otpRepository: Repository<EmailVerification>,
     private readonly jwtService: JwtService,
   ) {}
+
+  private normalizeEmail(email: string): string {
+    return email.toLowerCase().trim();
+  }
 
   private getRoleName(user: User): string {
     return user.role?.name ?? 'user';
@@ -59,16 +64,25 @@ export class AuthService {
         id: user.id,
         fullName: user.fullName,
         email: user.email,
+        avatarUrl: user.avatarUrl ?? null,
         role: roleName,
         isActive: user.isActive,
+        hasPassword: Boolean(user.passwordHash),
       },
     };
   }
 
   // 1. REGISTER
   async register(dto: RegisterDto) {
+    const fullName = dto.fullName?.trim() ?? '';
+    if (!fullName) {
+      throw new BadRequestException('Nama lengkap tidak boleh kosong');
+    }
+
+    const email = this.normalizeEmail(dto.email);
+
     const existingUser = await this.userRepository.findOne({
-      where: { email: dto.email },
+      where: { email },
     });
 
     if (existingUser) {
@@ -80,8 +94,8 @@ export class AuthService {
     const defaultRole = await this.getDefaultUserRole();
 
     const newUser = this.userRepository.create({
-      fullName: dto.fullName,
-      email: dto.email,
+      fullName,
+      email,
       passwordHash,
       isEmailVerified: false,
       isActive: true,
@@ -96,7 +110,7 @@ export class AuthService {
 
     await this.otpRepository.save(
       this.otpRepository.create({
-        email: dto.email,
+        email,
         otpCode,
         expiresAt,
       }),
@@ -104,16 +118,18 @@ export class AuthService {
 
     return {
       message: 'Registrasi berhasil. Silakan cek kode OTP verifikasi',
-      email: dto.email,
+      email,
       debugOtp: otpCode,
     };
   }
 
   // 2. VERIFIKASI OTP
   async verifyOtp(dto: VerifyOtpDto) {
+    const email = this.normalizeEmail(dto.email);
+
     const otpRecord = await this.otpRepository.findOne({
       where: {
-        email: dto.email,
+        email,
         otpCode: dto.otpCode,
         isUsed: false,
       },
@@ -132,7 +148,7 @@ export class AuthService {
     await this.otpRepository.save(otpRecord);
 
     const user = await this.userRepository.findOne({
-      where: { email: dto.email },
+      where: { email },
       relations: { role: true },
     });
 
@@ -152,8 +168,10 @@ export class AuthService {
 
   // 3. LOGIN EMAIL & PASSWORD
   async login(dto: LoginDto) {
+    const email = this.normalizeEmail(dto.email);
+
     const user = await this.userRepository.findOne({
-      where: { email: dto.email },
+      where: { email },
       relations: { role: true },
     });
 
@@ -187,22 +205,41 @@ export class AuthService {
 
   // 4. LOGIN GOOGLE (TERTAUT OTOMATIS KE AKUN EMAIL YANG SAMA)
   async googleLogin(dto: GoogleLoginDto) {
+    const allowedAudiences = (process.env.GOOGLE_CLIENT_ID ?? '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+
+    if (allowedAudiences.length === 0) {
+      this.logger.error('GOOGLE_CLIENT_ID belum di-set di environment (.env)');
+      throw new InternalServerErrorException(
+        'Konfigurasi Google Login di server belum lengkap',
+      );
+    }
+
     let payload: any;
     try {
       const ticket = await this.googleClient.verifyIdToken({
         idToken: dto.idToken,
-        audience: process.env.GOOGLE_CLIENT_ID || undefined,
+        audience: allowedAudiences,
       });
       payload = ticket.getPayload();
-    } catch {
+    } catch (err) {
+      this.logger.error(
+        `Verifikasi token Google gagal: ${err instanceof Error ? err.message : String(err)}`,
+      );
       throw new UnauthorizedException('Token Google tidak valid atau kedaluwarsa');
     }
 
-    if (!payload || !payload.email) {
-      throw new UnauthorizedException('Email tidak ditemukan pada akun Google');
+    if (!payload || !payload.email || !payload.sub) {
+      throw new UnauthorizedException('Data akun Google tidak lengkap');
     }
 
-    const email = payload.email.toLowerCase().trim();
+    if (payload.email_verified === false) {
+      throw new UnauthorizedException('Email Google belum terverifikasi');
+    }
+
+    const email = this.normalizeEmail(payload.email);
     const googleId = payload.sub;
 
     let user = await this.userRepository.findOne({
@@ -221,6 +258,11 @@ export class AuthService {
       user.googleId = googleId;
       user.isEmailVerified = true;
 
+      // Isi foto dari Google hanya jika user belum punya foto profil tersimpan
+      if (!user.avatarUrl && payload.picture) {
+        user.avatarUrl = payload.picture;
+      }
+
       if (!user.roleId) {
         const defaultRole = await this.getDefaultUserRole();
         if (defaultRole) {
@@ -233,10 +275,11 @@ export class AuthService {
     } else {
       const defaultRole = await this.getDefaultUserRole();
       user = this.userRepository.create({
-        fullName: payload.name || email.split('@')[0],
+        fullName: (payload.name || email.split('@')[0]).trim(),
         email,
         passwordHash: null,
         googleId,
+        avatarUrl: payload.picture ?? null,
         isEmailVerified: true,
         isActive: true,
         role: defaultRole ?? null,
@@ -248,14 +291,24 @@ export class AuthService {
     return this.buildAuthResponse('Login Google berhasil', user);
   }
 
-  // 5. GANTI KATA SANDI
+  // 5. GANTI / BUAT KATA SANDI
   async changePassword(userId: string, dto: ChangePasswordDto) {
     const user = await this.userRepository.findOne({ where: { id: userId } });
     if (!user) {
       throw new NotFoundException('Pengguna tidak ditemukan');
     }
 
+    if (!dto.newPassword || dto.newPassword.length < 8) {
+      throw new BadRequestException('Kata sandi baru minimal 8 karakter');
+    }
+
+    const hadPassword = Boolean(user.passwordHash);
+
     if (user.passwordHash) {
+      if (!dto.oldPassword) {
+        throw new BadRequestException('Kata sandi lama wajib diisi');
+      }
+
       const isOldMatch = await bcrypt.compare(dto.oldPassword, user.passwordHash);
       if (!isOldMatch) {
         throw new BadRequestException('Kata sandi lama tidak sesuai');
@@ -274,7 +327,10 @@ export class AuthService {
     await this.userRepository.save(user);
 
     return {
-      message: 'Kata sandi berhasil diperbarui',
+      message: hadPassword
+        ? 'Kata sandi berhasil diperbarui'
+        : 'Kata sandi berhasil dibuat',
+      hasPassword: true,
     };
   }
 }
