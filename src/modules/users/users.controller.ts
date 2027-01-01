@@ -61,7 +61,7 @@ export class UsersController {
   @Post('me/avatar')
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 5 * 1024 * 1024 },
+      limits: { fileSize: 2 * 1024 * 1024 }, // maks 2 MB
       fileFilter: (_req, file, cb) => {
         const mime = (file?.mimetype ?? '').toLowerCase();
         const name = (file?.originalname ?? '').toLowerCase();
@@ -74,9 +74,8 @@ export class UsersController {
         const hasAllowedExt = /\.(jpe?g|png|webp)$/.test(name);
         const isAllowed =
           allowedMime.includes(mime) ||
-          ((mime === '' || mime === 'application/octet-stream') &&
-            hasAllowedExt) ||
-          mime === 'application/octet-stream';
+          mime === 'application/octet-stream' ||
+          (mime === '' && hasAllowedExt);
 
         if (!isAllowed) {
           return cb(

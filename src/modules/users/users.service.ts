@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ConflictException,
@@ -7,7 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
-import { basename, join } from 'path';
+import { basename, join, resolve, sep } from 'path';
 import { randomUUID } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { User } from './entities/user.entity';
@@ -22,6 +23,9 @@ import { QueryUsersDto } from './dto/query-users.dto';
 
 @Injectable()
 export class UsersService {
+  private readonly logger = new Logger(UsersService.name);
+  private readonly avatarsDir = resolve(process.cwd(), 'uploads', 'avatars');
+
   constructor(
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
@@ -70,18 +74,30 @@ export class UsersService {
     return null;
   }
 
+  private safeUnlink(filePath: string) {
+    if (!existsSync(filePath)) return;
+    try {
+      unlinkSync(filePath);
+    } catch (err) {
+      this.logger.warn(`Gagal menghapus file avatar (${filePath}): ${err}`);
+    }
+  }
+
   private deleteLocalAvatarIfExists(avatarUrl: string | null | undefined) {
     if (!avatarUrl || !avatarUrl.startsWith('/uploads/avatars/')) return;
     const filename = basename(avatarUrl);
     if (!filename || filename === '.' || filename === '..') return;
-    const filePath = join(process.cwd(), 'uploads', 'avatars', filename);
-    if (existsSync(filePath)) {
-      try {
-        unlinkSync(filePath);
-      } catch (err) {
-        console.error('Gagal menghapus file avatar lama:', err);
-      }
+
+    const targetPath = resolve(this.avatarsDir, filename);
+    // Pastikan path tetap berada di dalam folder uploads/avatars
+    if (!targetPath.startsWith(this.avatarsDir + sep)) {
+      this.logger.warn(
+        `Akses hapus di luar folder avatar ditolak: ${targetPath}`,
+      );
+      return;
     }
+
+    this.safeUnlink(targetPath);
   }
 
   // ==================== ENDPOINT MOBILE (USER) ====================
@@ -248,7 +264,7 @@ export class UsersService {
         .andWhere(`jp."${jilidCol.databaseName}" = :jilidVal`, { jilidVal: 1 })
         .getCount();
     } catch (error) {
-      console.error('ERROR countIqro1Pages:', error);
+      this.logger.error('ERROR countIqro1Pages:', error);
       return 0;
     }
   }
@@ -329,7 +345,9 @@ export class UsersService {
       } else {
         const trimmed = dto.avatarUrl.trim();
         const isPresetAsset =
-          trimmed.startsWith('assets/avatars/') && !trimmed.includes('..');
+          (trimmed.startsWith('assets/images/avatars/') ||
+            trimmed.startsWith('assets/avatars/')) &&
+          !trimmed.includes('..');
         const isLocalUpload =
           trimmed.startsWith('/uploads/avatars/') && !trimmed.includes('..');
         const isRemoteUrl =
@@ -346,6 +364,7 @@ export class UsersService {
 
     await this.userRepo.save(user);
 
+    // Hapus file foto lama HANYA setelah penyimpanan ke DB berhasil
     if (avatarChanged && previousAvatar !== user.avatarUrl) {
       this.deleteLocalAvatarIfExists(previousAvatar);
     }
@@ -364,7 +383,7 @@ export class UsersService {
     };
   }
 
-  // 3b. Upload Foto Profil ke /uploads/avatars
+  // 3b. Upload Foto Profil ke /uploads/avatars (otomatis hapus file lama)
   async uploadAvatar(userId: string, file: any) {
     if (!file || !file.buffer) {
       throw new BadRequestException('File foto wajib diunggah');
@@ -380,23 +399,39 @@ export class UsersService {
       );
     }
 
-    const avatarsDir = join(process.cwd(), 'uploads', 'avatars');
-    mkdirSync(avatarsDir, { recursive: true });
+    mkdirSync(this.avatarsDir, { recursive: true });
 
     const filename = `${userId}-${randomUUID()}${ext}`;
-    writeFileSync(join(avatarsDir, filename), file.buffer as Buffer);
+    const newFilePath = join(this.avatarsDir, filename);
+    writeFileSync(newFilePath, file.buffer as Buffer);
 
     const previousAvatar = user.avatarUrl;
     user.avatarUrl = `/uploads/avatars/${filename}`;
-    await this.userRepo.save(user);
 
-    this.deleteLocalAvatarIfExists(previousAvatar);
+    try {
+      await this.userRepo.save(user);
+    } catch (err) {
+      // Bersihkan file baru jika DB gagal menyimpan agar tidak jadi sampah
+      this.safeUnlink(newFilePath);
+      throw err;
+    }
+
+    // Hapus file foto lama setelah DB berhasil terbarui
+    if (previousAvatar !== user.avatarUrl) {
+      this.deleteLocalAvatarIfExists(previousAvatar);
+    }
 
     return {
       id: user.id,
       fullName: user.fullName,
       email: user.email,
       avatarUrl: user.avatarUrl,
+      isEmailVerified: user.isEmailVerified,
+      hasGoogle: Boolean(user.googleId),
+      hasPassword: Boolean(user.passwordHash),
+      createdAt: user.createdAt,
+      currentJilid: user.currentJilid,
+      skillLevel: user.skillLevel,
     };
   }
 
